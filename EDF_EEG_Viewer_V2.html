@@ -1,0 +1,1147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EDF EEG Viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+  /* Clinical EEG review tool. Layout: fixed top bar + left channel rail +
+     canvas + bottom transport. One teal accent; calm neutrals; tabular digits. */
+  :root {
+    --bg:#eef1f5; --panel:#ffffff; --ink:#10151c; --muted:#5a6472; --faint:#8a94a2;
+    --line:#d7dee6; --accent:#0e7c86; --accent-ink:#ffffff; --accent-weak:#d7eef0;
+    --plot-bg:#ffffff; --grid:#e7edf3; --axis:#c3ccd6; --trace:#223040;
+    --warn:#9a5a00; --danger:#b3261e; --ok:#0f7a3d;
+    --radius:10px; --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+    --sans:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg:#0b1016; --panel:#121a22; --ink:#e6edf3; --muted:#9aa6b2; --faint:#6b7681;
+      --line:#223040; --accent:#39c0cc; --accent-ink:#04232a; --accent-weak:#13303a;
+      --plot-bg:#0b1016; --grid:#17222e; --axis:#2d3b49; --trace:#cdd8e2;
+      --warn:#e0a44a; --danger:#f0766b; --ok:#4cc27e; color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg:#0b1016; --panel:#121a22; --ink:#e6edf3; --muted:#9aa6b2; --faint:#6b7681;
+    --line:#223040; --accent:#39c0cc; --accent-ink:#04232a; --accent-weak:#13303a;
+    --plot-bg:#0b1016; --grid:#17222e; --axis:#2d3b49; --trace:#cdd8e2;
+    --warn:#e0a44a; --danger:#f0766b; --ok:#4cc27e; color-scheme:dark;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body {
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:var(--sans); font-size:14px; display:flex; flex-direction:column;
+    font-variant-numeric:tabular-nums;
+  }
+  .bar {
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  .brand { display:flex; align-items:baseline; gap:8px; }
+  .brand b { font-weight:600; font-size:15px; letter-spacing:.2px; }
+  .brand span { color:var(--muted); font-size:12px; }
+  .spacer { flex:1 1 auto; }
+  button, .filebtn, select, input[type="text"] {
+    font-family:var(--sans); font-size:13px; color:var(--ink);
+    background:var(--panel); border:1px solid var(--line); border-radius:8px;
+    padding:7px 11px; cursor:pointer;
+  }
+  button:hover, .filebtn:hover { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; border-color:var(--line); }
+  .primary { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:600; }
+  .primary:hover { filter:brightness(1.05); border-color:var(--accent); }
+  .filebtn { display:inline-flex; align-items:center; gap:7px; }
+  input[type="file"] { display:none; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip {
+    font-family:var(--mono); font-size:12px; color:var(--muted);
+    background:var(--bg); border:1px solid var(--line); border-radius:999px;
+    padding:3px 10px;
+  }
+  .chip b { color:var(--ink); font-weight:500; }
+  main { flex:1 1 auto; display:flex; min-height:0; }
+  .rail {
+    width:200px; flex:0 0 auto; background:var(--panel); border-right:1px solid var(--line);
+    display:flex; flex-direction:column; min-height:0;
+  }
+  .rail h3 { margin:0; padding:10px 12px 6px; font-size:12px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.4px; }
+  .railbtns { display:flex; gap:6px; padding:0 12px 8px; }
+  .railbtns button { padding:4px 8px; font-size:12px; flex:1; }
+  .chlist { overflow:auto; padding:0 8px 10px; }
+  .chlist label {
+    display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:6px;
+    font-family:var(--mono); font-size:12.5px; cursor:pointer;
+  }
+  .chlist label:hover { background:var(--bg); }
+  .chlist input { accent-color:var(--accent); }
+  .stage { flex:1 1 auto; display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .canvas-wrap { flex:1 1 auto; position:relative; min-height:0; background:var(--plot-bg); }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .drop {
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    text-align:center; color:var(--muted); pointer-events:none; padding:24px;
+  }
+  .drop .card {
+    pointer-events:auto; max-width:440px; background:var(--panel); border:1px solid var(--line);
+    border-radius:var(--radius); padding:26px 28px;
+  }
+  .drop h2 { margin:0 0 8px; font-size:18px; color:var(--ink); font-weight:600; text-wrap:balance; }
+  .drop p { margin:6px 0; line-height:1.5; }
+  .drop .privacy { color:var(--ok); font-size:12.5px; margin-top:12px; }
+  .dragging .drop .card { border-color:var(--accent); }
+  .transport {
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    padding:9px 14px; background:var(--panel); border-top:1px solid var(--line);
+  }
+  .group { display:flex; align-items:center; gap:6px; }
+  .group .lbl { color:var(--muted); font-size:12px; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; padding:6px 10px; background:var(--panel); }
+  .seg button.on { background:var(--accent); color:var(--accent-ink); font-weight:600; }
+  #slider { flex:1 1 240px; accent-color:var(--accent); }
+  .time { font-family:var(--mono); font-size:13px; }
+  .time b { color:var(--ink); } .time span { color:var(--muted); }
+  #timejump { width:92px; font-family:var(--mono); text-align:center; }
+  .reading { position:absolute; top:10px; right:12px; background:var(--accent); color:var(--accent-ink);
+    font-size:12px; padding:3px 9px; border-radius:999px; opacity:0; transition:opacity .15s; }
+  .reading.show { opacity:1; }
+  .err { color:var(--danger); font-size:12.5px; }
+  a { color:var(--accent); }
+
+  .filters {
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:7px 14px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  .filters select { padding:5px 8px; font-size:12.5px; }
+  .filters button { padding:5px 10px; font-size:12.5px; }
+  .filters .chip { margin-left:auto; }
+
+  #sens { width:72px; text-align:center; font-family:var(--mono); font-size:13px; color:var(--ink);
+    background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 6px; }
+  #sens:focus, .modal input:focus { outline:2px solid var(--accent-weak); border-color:var(--accent); }
+  .modal { position:fixed; inset:0; background:rgba(8,12,18,.55); display:flex; align-items:center; justify-content:center; z-index:50; padding:20px; }
+  .modal[hidden] { display:none; }
+  .mcard { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:22px 24px; width:min(460px,100%); }
+  .mcard h2 { margin:0 0 6px; font-size:17px; font-weight:600; }
+  .mfile { margin:0 0 14px; font-family:var(--mono); font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+  .mgrid { display:grid; grid-template-columns:1fr 1.2fr; gap:10px 12px; align-items:center; }
+  .mgrid label { color:var(--muted); font-size:13px; }
+  .mgrid input, .mgrid select { width:100%; font-family:var(--sans); font-size:13px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 9px; }
+  .mnote { font-family:var(--mono); font-size:11.5px; color:var(--muted); margin:14px 0 0; line-height:1.5; overflow-wrap:anywhere; }
+  .mbtns { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  @media (max-width:760px){ .rail{ width:150px; } .brand span{ display:none; } }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <div class="brand"><b>EDF EEG Viewer</b><span>lazy, local, no upload</span></div>
+    <label class="filebtn primary" for="file">▸ Open EDF / ASC file</label>
+    <input id="file" type="file" accept=".edf,.EDF,.bdf,.BDF,.rec,.asc,.ASC,.txt,.csv,.tsv" />
+    <div id="fname" class="chip" style="display:none;"></div>
+    <div class="spacer"></div>
+    <div id="chips" class="chips"></div>
+    <button id="theme" title="Toggle light/dark">◐</button>
+  </div>
+
+  <main>
+    <aside class="rail">
+      <h3>Channels</h3>
+      <div class="railbtns"><button id="ch-all">All</button><button id="ch-none">None</button></div>
+      <div id="chlist" class="chlist"></div>
+    </aside>
+
+    <section class="stage">
+      <div class="filters" id="filters">
+        <div class="group"><span class="lbl">High-pass</span>
+          <select id="f-hp"><option value="0">Off</option><option value="0.1">0.1 Hz</option><option value="0.3">0.3 Hz</option><option value="0.5" selected>0.5 Hz</option><option value="1">1 Hz</option><option value="5">5 Hz</option></select></div>
+        <div class="group"><span class="lbl">Low-pass</span>
+          <select id="f-lp"><option value="0">Off</option><option value="15">15 Hz</option><option value="30">30 Hz</option><option value="40">40 Hz</option><option value="70" selected>70 Hz</option></select></div>
+        <div class="group"><span class="lbl">Notch</span>
+          <select id="f-notch"><option value="0">Off</option><option value="50" selected>50 Hz</option><option value="60">60 Hz</option></select></div>
+        <div class="group"><span class="lbl">Montage</span>
+          <select id="f-ref">
+            <optgroup label="Referential">
+              <option value="raw" selected>As recorded</option>
+              <option value="avg">Average reference</option>
+              <option value="ears">Linked ears (A1+A2)</option>
+            </optgroup>
+            <optgroup label="Bipolar">
+              <option value="lb">Longitudinal (double banana)</option>
+              <option value="tr">Transverse</option>
+              <option value="adj">Adjacent channels</option>
+            </optgroup>
+          </select></div>
+        <div class="group"><span class="lbl">Rows</span>
+          <select id="f-rows"><option value="0">Fit all</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option></select></div>
+        <button id="autoscale" title="Re-fit amplitude to the visible data">Auto gain</button>
+        <span class="chip" id="chrange" title="Scroll the mouse wheel over the plot (or PageUp / PageDown) to move through channels"></span>
+      </div>
+      <div class="canvas-wrap" id="wrap">
+        <canvas id="cv"></canvas>
+        <div id="reading" class="reading">reading…</div>
+        <div class="drop" id="drop">
+          <div class="card">
+            <h2>Open an EDF or ASC recording to plot it</h2>
+            <p>Click <b>Open EDF / ASC file</b> above, or drag a <code>.edf</code> or <code>.asc</code> file here.</p>
+            <p>Built for long recordings (2–10 h+): only the time window you are
+               looking at is read from the file, so it opens instantly and stays light.</p>
+            <p class="privacy">🔒 Your EEG file stays on this computer — nothing is uploaded anywhere.</p>
+            <p id="loaderr" class="err"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="transport">
+        <div class="seg" id="winseg"></div>
+        <div class="group">
+          <span class="lbl">Sensitivity</span>
+          <button id="amp-down" title="Less sensitive (↓)">−</button>
+          <input id="sens" type="number" min="0.1" step="any" value="10" title="µV per mm — type any value, e.g. 7" />
+          <span class="lbl">µV/mm</span>
+          <button id="amp-up" title="More sensitive (↑)">+</button>
+        </div>
+        <div class="group">
+          <button id="prev" title="Previous page (←)">◀</button>
+          <button id="next" title="Next page (→)">▶</button>
+        </div>
+        <input id="slider" type="range" min="0" max="1000" value="0" disabled />
+        <div class="group">
+          <input id="timejump" type="text" placeholder="h:mm:ss" />
+          <button id="gobtn">Go</button>
+        </div>
+        <div class="time" id="timelabel"><b>—</b> <span>/ —</span></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal" id="ascdlg" hidden>
+    <div class="mcard">
+      <h2>Import ASC text file</h2>
+      <p class="mfile" id="asc-info"></p>
+      <div class="mgrid">
+        <label for="asc-fs">Sampling rate (Hz)</label>
+        <input id="asc-fs" type="number" min="0.001" step="any" value="250" />
+        <label for="asc-unit">Values are in</label>
+        <select id="asc-unit"><option value="1" selected>µV</option><option value="1000">mV</option><option value="1000000">V</option><option value="0.001">nV</option></select>
+        <label for="asc-layout">Layout</label>
+        <select id="asc-layout"><option value="cols">Columns = channels</option><option value="rows">Rows = channels</option></select>
+        <label for="asc-time">First column</label>
+        <select id="asc-time"><option value="0">is a channel</option><option value="1">is time / sample index (skip)</option></select>
+      </div>
+      <p class="mnote" id="asc-prev"></p>
+      <div class="mbtns"><button id="asc-cancel">Cancel</button><button id="asc-ok" class="primary">Open</button></div>
+    </div>
+  </div>
+
+<script>
+/* ===================== EDF decoding core (validated) ===================== */
+/* edf_core.js — lazy EDF reader core (browser + Node testable).
+ * Pure functions, no DOM. Parses the EDF header and decodes ONLY the
+ * records handed to it, so the caller can read just the visible window
+ * from disk via File.slice() and never load the whole recording.
+ * EDF (16-bit) is supported; BDF (24-bit) is detected and reported.
+ */
+(function (root) {
+  "use strict";
+
+  function ascii(dv, off, len) {
+    var s = "";
+    for (var i = 0; i < len; i++) s += String.fromCharCode(dv.getUint8(off + i));
+    return s;
+  }
+  function num(s) { var v = parseFloat(String(s).trim()); return isNaN(v) ? 0 : v; }
+  function intn(s) { var v = parseInt(String(s).trim(), 10); return isNaN(v) ? 0 : v; }
+
+  // Parse the fixed header (first headerBytes). Pass an ArrayBuffer that
+  // contains at least the full header (256 + ns*256 bytes).
+  function parseHeader(buffer, fileSize) {
+    var dv = new DataView(buffer);
+    var version = ascii(dv, 0, 8);
+    var isBDF = (dv.getUint8(0) === 255) || /BDF/i.test(ascii(dv, 192, 44));
+    var meta = {
+      version: version.trim(),
+      isBDF: isBDF,
+      patient: ascii(dv, 8, 80).trim(),
+      recording: ascii(dv, 88, 80).trim(),
+      startdate: ascii(dv, 168, 8).trim(),
+      starttime: ascii(dv, 176, 8).trim(),
+      headerBytes: intn(ascii(dv, 184, 8)),
+      reserved: ascii(dv, 192, 44).trim(),
+      numRecords: intn(ascii(dv, 236, 8)),
+      recordDuration: num(ascii(dv, 244, 8)),
+      ns: intn(ascii(dv, 252, 4)),
+    };
+    var ns = meta.ns, p = 256, ch = [];
+    function field(width) { var arr = []; for (var i = 0; i < ns; i++) { arr.push(ascii(dv, p, width).trim()); p += width; } return arr; }
+    var labels = field(16);
+    var transducer = field(80);
+    var dim = field(8);
+    var pmin = field(8);
+    var pmax = field(8);
+    var dmin = field(8);
+    var dmax = field(8);
+    var prefilter = field(80);
+    var spr = field(8);
+    // reserved per signal (32) — skip
+    var sampleOffset = 0, bytesPerSample = isBDF ? 3 : 2;
+    for (var i = 0; i < ns; i++) {
+      var dMin = intn(dmin[i]), dMax = intn(dmax[i]);
+      var pMin = num(pmin[i]), pMax = num(pmax[i]);
+      var span = (dMax - dMin);
+      var gain = span !== 0 ? (pMax - pMin) / span : 1;
+      var sampPerRec = intn(spr[i]);
+      var isAnn = /EDF Annotations|BDF Annotations/i.test(labels[i]);
+      ch.push({
+        index: i, label: labels[i] || ("ch" + (i + 1)),
+        transducer: transducer[i], unit: dim[i] || "uV",
+        physMin: pMin, physMax: pMax, digMin: dMin, digMax: dMax,
+        gain: gain, prefilter: prefilter[i],
+        samplesPerRecord: sampPerRec,
+        byteOffsetInRecord: sampleOffset * bytesPerSample,
+        isAnnotation: isAnn,
+        fs: meta.recordDuration ? sampPerRec / meta.recordDuration : 0,
+      });
+      sampleOffset += sampPerRec;
+    }
+    meta.channels = ch;
+    meta.bytesPerSample = bytesPerSample;
+    meta.recordSizeBytes = sampleOffset * bytesPerSample;
+    // "number of data records" may be -1 (unknown) -> derive from file size
+    if ((!meta.numRecords || meta.numRecords < 0) && fileSize && meta.recordSizeBytes) {
+      meta.numRecords = Math.floor((fileSize - meta.headerBytes) / meta.recordSizeBytes);
+    }
+    meta.durationSec = meta.numRecords * meta.recordDuration;
+    return meta;
+  }
+
+  function readInt(dv, off, bytesPerSample) {
+    if (bytesPerSample === 3) {       // BDF 24-bit little-endian signed
+      var b0 = dv.getUint8(off), b1 = dv.getUint8(off + 1), b2 = dv.getUint8(off + 2);
+      var v = b0 | (b1 << 8) | (b2 << 16);
+      if (v & 0x800000) v -= 0x1000000;
+      return v;
+    }
+    return dv.getInt16(off, true);   // EDF 16-bit LE signed
+  }
+
+  // Decode selected channels from a byte block that contains exactly
+  // `nRec` consecutive records starting at `firstRec`.
+  // Returns [{index,label,unit,fs,recStartSec,data:Float32Array}, ...]
+  function decodeWindow(buffer, meta, firstRec, nRec, selected) {
+    var dv = new DataView(buffer);
+    var bps = meta.bytesPerSample;
+    var out = [];
+    for (var si = 0; si < selected.length; si++) {
+      var c = meta.channels[selected[si]];
+      var spr = c.samplesPerRecord;
+      var data = new Float32Array(nRec * spr);
+      var k = 0;
+      for (var r = 0; r < nRec; r++) {
+        var base = r * meta.recordSizeBytes + c.byteOffsetInRecord;
+        for (var s = 0; s < spr; s++) {
+          var raw = readInt(dv, base + s * bps, bps);
+          data[k++] = (raw - c.digMin) * c.gain + c.physMin;
+        }
+      }
+      out.push({
+        index: c.index, label: c.label, unit: c.unit, fs: c.fs,
+        recStartSec: firstRec * meta.recordDuration, data: data,
+      });
+    }
+    return out;
+  }
+
+  root.EDF = {
+    parseHeader: parseHeader,
+    decodeWindow: decodeWindow,
+    _readInt: readInt,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : this);
+
+/* ======================= Viewer UI (this page) ========================== */
+(function () {
+  "use strict";
+  var EDF = globalThis.EDF;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var WINDOWS = [5, 10, 30, 60, 300];
+  var MIN_ROW_PX = 26;          // never squeeze a trace row below this
+  var state = {
+    file: null, meta: null, numeric: [], selected: [],
+    winSec: 10, t0: 0, sens: 10, asc: null, gen: 0, needAuto: false, raw: null, cond: null, busy: false, pending: false,
+    hp: 0.5, lp: 70, notch: 50, ref: "raw",
+    rows: 0, chOff: 0, lastShown: 0,
+  };
+
+  // ---- small ASCII header helpers (just to learn header length) ----
+  function ascii(dv, off, len){ var s=""; for(var i=0;i<len;i++) s+=String.fromCharCode(dv.getUint8(off+i)); return s; }
+  function headerLength(ab){
+    var dv=new DataView(ab);
+    var ns=parseInt(ascii(dv,252,4).trim(),10)||0;
+    var hb=parseInt(ascii(dv,184,8).trim(),10)||0;
+    return hb>0?hb:256+ns*256;
+  }
+
+  // ------------------------------- open -------------------------------
+  async function openFile(file){
+    try {
+      $("loaderr").textContent="";
+      var head0 = await file.slice(0, 256).arrayBuffer();
+      var hlen = headerLength(head0);
+      if(!hlen || hlen>2000000) throw new Error("This does not look like an EDF header.");
+      var headBuf = await file.slice(0, hlen).arrayBuffer();
+      var meta = EDF.parseHeader(headBuf, file.size);
+      if(!meta.ns || !meta.recordDuration || !meta.recordSizeBytes)
+        throw new Error("Unreadable EDF header (channels / record size missing).");
+      state.asc=null;
+      await finishOpen(file, meta);
+    } catch(e){
+      $("loaderr").textContent = "Could not open this file: " + e.message;
+      $("drop").style.display="";
+    }
+  }
+
+  async function finishOpen(file, meta){
+    state.gen++; state.raw=null; state.cond=null; state.pending=false;
+    clearCanvas();                                   // never leave the previous file's picture behind
+    state.file=file; state.meta=meta;
+    state.numeric = meta.channels.filter(function(c){return !c.isAnnotation && c.samplesPerRecord>0;})
+                                 .map(function(c){return c.index;});
+    if(state.numeric.length===0) throw new Error("No numeric signal channels found.");
+    state.selected = state.numeric.slice();
+    state.winSec = Math.min(10, meta.durationSec||10);
+    state.t0 = 0; state.chOff = 0;
+    // many channels -> default to a readable page instead of cramming them all in
+    state.rows = state.selected.length > 20 ? 16 : 0;
+    $("f-rows").value = String(state.rows);
+    buildChannelList(); buildWindowSeg(); showMeta();
+    $("drop").style.display="none"; $("loaderr").textContent="";
+    $("fname").style.display=""; $("fname").innerHTML="<b>"+escapeHtml(file.name)+"</b>";
+    enableControls(true);
+    state.needAuto=true;                             // gain is fitted from the first frame's own data
+    schedule();
+  }
+
+  function showMeta(){
+    var m=state.meta, dur=m.durationSec;
+    var items=[
+      ["Format", m.kind==="asc" ? "ASC" : (m.isBDF?"BDF":"EDF")+(/EDF\+|BDF\+/i.test(m.reserved)?"+":"")],
+      ["Channels", String(state.numeric.length)],
+      ["Sampling", roundFs(m)+" Hz"],
+      ["Duration", hms(dur)],
+    ];
+    if(m.startdate||m.starttime) items.push(["Start", (m.startdate||"")+" "+(m.starttime||"")]);
+    $("chips").innerHTML = items.map(function(it){
+      return '<span class="chip">'+it[0]+' <b>'+escapeHtml(it[1])+'</b></span>';
+    }).join("");
+  }
+  function roundFs(m){
+    var fss = state.numeric.map(function(i){return m.channels[i].fs;});
+    var u = Array.from(new Set(fss.map(function(f){return Math.round(f*100)/100;})));
+    return u.length===1 ? String(u[0]) : (Math.min.apply(null,u)+"–"+Math.max.apply(null,u));
+  }
+
+  function buildChannelList(){
+    var box=$("chlist"); box.innerHTML="";
+    state.numeric.forEach(function(idx){
+      var c=state.meta.channels[idx];
+      var id="ch_"+idx;
+      var lab=document.createElement("label");
+      lab.innerHTML='<input type="checkbox" id="'+id+'" '+
+        (state.selected.indexOf(idx)>=0?"checked":"")+'/> '+escapeHtml(c.label);
+      lab.querySelector("input").addEventListener("change", function(e){
+        if(e.target.checked){ if(state.selected.indexOf(idx)<0) state.selected.push(idx); }
+        else { state.selected = state.selected.filter(function(x){return x!==idx;}); }
+        state.selected.sort(function(a,b){return a-b;});
+        schedule();
+      });
+      box.appendChild(lab);
+    });
+  }
+  function setAll(on){
+    state.selected = on ? state.numeric.slice() : [];
+    state.numeric.forEach(function(idx){ var el=$("ch_"+idx); if(el) el.checked=on; });
+    state.chOff = 0;
+    schedule();
+  }
+
+  function buildWindowSeg(){
+    var seg=$("winseg"); seg.innerHTML="";
+    WINDOWS.forEach(function(w){
+      var b=document.createElement("button");
+      b.textContent = w<60 ? (w+"s") : (w/60+"m");
+      if(w===state.winSec) b.className="on";
+      b.addEventListener("click", function(){ setWindow(w); });
+      seg.appendChild(b);
+    });
+  }
+  function setWindow(w){
+    var center = state.t0 + state.winSec/2;
+    state.winSec = w;
+    state.t0 = clampT0(center - w/2);
+    [].forEach.call($("winseg").children, function(b){
+      b.className = (b.textContent===(w<60?w+"s":w/60+"m"))?"on":"";
+    });
+    updateSlider(); schedule();
+  }
+
+  /* ======================= signal processing ======================= */
+  // RBJ biquad sections, normalised so a0 = 1.
+  function biquad(type, f0, fs, Q){
+    var w=2*Math.PI*f0/fs, cw=Math.cos(w), al=Math.sin(w)/(2*Q), b0,b1,b2,a0,a1,a2;
+    if(type==="hp"){ b0=(1+cw)/2; b1=-(1+cw); b2=(1+cw)/2; }
+    else if(type==="lp"){ b0=(1-cw)/2; b1=1-cw; b2=(1-cw)/2; }
+    else { b0=1; b1=-2*cw; b2=1; }                       // notch
+    a0=1+al; a1=-2*cw; a2=1-al;
+    return {b0:b0/a0,b1:b1/a0,b2:b2/a0,a1:a1/a0,a2:a2/a0};
+  }
+  function runSection(x, s){
+    var z1=0,z2=0,n=x.length;
+    for(var i=0;i<n;i++){
+      var v=x[i], y=s.b0*v+z1;
+      z1=s.b1*v-s.a1*y+z2; z2=s.b2*v-s.a2*y; x[i]=y;
+    }
+  }
+  function reverse(x){ for(var i=0,j=x.length-1;i<j;i++,j--){ var t=x[i]; x[i]=x[j]; x[j]=t; } }
+  // Zero-phase (forward-backward) filtering with odd-reflection edge padding,
+  // so waveforms are not shifted in time and edges do not ring.
+  function filtfilt(data, sections, padN){
+    var n=data.length; if(n<8 || !sections.length) return data;
+    padN=Math.max(0,Math.min(padN,n-2));
+    var e=new Float64Array(n+2*padN), i;
+    for(i=0;i<padN;i++){ e[padN-1-i]=2*data[0]-data[1+i]; e[padN+n+i]=2*data[n-1]-data[n-2-i]; }
+    for(i=0;i<n;i++) e[padN+i]=data[i];
+    sections.forEach(function(s){ runSection(e,s); });
+    reverse(e);
+    sections.forEach(function(s){ runSection(e,s); });
+    reverse(e);
+    var out=new Float32Array(n);
+    for(i=0;i<n;i++) out[i]=e[padN+i];
+    return out;
+  }
+  function median(arr){ var a=Array.prototype.slice.call(arr).sort(function(p,q){return p-q;}); return a.length?a[a.length>>1]:0; }
+  function subsample(a, maxN){
+    var n=a.length, step=Math.max(1,Math.floor(n/maxN)), out=[];
+    for(var i=0;i<n;i+=step){ var v=a[i]; if(isFinite(v)) out.push(v); }
+    return out;
+  }
+  function needPad(){ return (state.hp>0||state.lp>0||state.notch>0) ? 3 : 0; }
+
+  function isEegLabel(label){ return !/^(a1|a2|m1|m2)$/i.test(label) && !/ecg|ekg|eog|emg|trig|status|event|resp|sao2|spo2/i.test(label); }
+
+  // Re-reference: subtract average (or linked ears) from every selected channel.
+  function applyReference(all, shown){
+    if(state.ref==="raw") return shown;
+    var n=shown[0].data.length, ref=new Float32Array(n), cnt=0, i, k;
+    if(state.ref==="avg"){
+      all.forEach(function(ch){
+        if(ch.data.length!==n || !isEegLabel(ch.label)) return;
+        for(i=0;i<n;i++) ref[i]+=ch.data[i]; cnt++;
+      });
+    } else {
+      all.forEach(function(ch){
+        if(ch.data.length!==n || !/^(a1|a2|m1|m2)$/i.test(ch.label)) return;
+        for(i=0;i<n;i++) ref[i]+=ch.data[i]; cnt++;
+      });
+    }
+    if(!cnt) return shown;                      // reference channels not found: leave data untouched
+    for(i=0;i<n;i++) ref[i]/=cnt;
+    return shown.map(function(ch){
+      if(ch.data.length!==n) return ch;
+      var d=new Float32Array(n); for(k=0;k<n;k++) d[k]=ch.data[k]-ref[k];
+      return {index:ch.index,label:ch.label,unit:ch.unit,fs:ch.fs,recStartSec:ch.recStartSec,data:d};
+    });
+  }
+
+  // Remove the baseline offset, then band-limit.
+  function conditionChannel(ch){
+    var d=ch.data, n=d.length, i;
+    var base=median(subsample(d,2000));
+    var x=new Float32Array(n);
+    for(i=0;i<n;i++) x[i]=d[i]-base;
+    var secs=[], fs=ch.fs, nyq=fs/2;
+    if(state.hp>0 && state.hp<nyq*0.9){ var h=biquad("hp",state.hp,fs,0.7071); secs.push(h); }
+    if(state.lp>0 && state.lp<nyq*0.9){ var l=biquad("lp",state.lp,fs,0.7071); secs.push(l); }
+    if(state.notch>0 && state.notch<nyq*0.95){ secs.push(biquad("notch",state.notch,fs,30)); }
+    var out = secs.length ? filtfilt(x,secs,Math.round(fs*2)) : x;
+    return {index:ch.index,label:ch.label,unit:ch.unit,fs:ch.fs,recStartSec:ch.recStartSec,data:out};
+  }
+
+  // Which channels are on screen right now.
+  /* ============================== montages ==============================
+     A "row" is what gets drawn: either one electrode (referential) or the
+     difference of two electrodes (bipolar). Names are matched tolerantly:
+     "EEG Fp1-REF", "fp1", "FP1" all resolve to Fp1, and the old 10-20 names
+     T3/T4/T5/T6 are treated as T7/T8/P7/P8. */
+  var ALIAS={T3:"T7",T4:"T8",T5:"P7",T6:"P8"};
+  var BIPOLAR={
+    lb:[["Fp1","F7"],["F7","T7"],["T7","P7"],["P7","O1"],
+        ["Fp1","F3"],["F3","C3"],["C3","P3"],["P3","O1"],
+        ["Fz","Cz"],["Cz","Pz"],
+        ["Fp2","F4"],["F4","C4"],["C4","P4"],["P4","O2"],
+        ["Fp2","F8"],["F8","T8"],["T8","P8"],["P8","O2"]],
+    tr:[["Fp1","Fp2"],["F7","F3"],["F3","Fz"],["Fz","F4"],["F4","F8"],
+        ["A1","T7"],["T7","C3"],["C3","Cz"],["Cz","C4"],["C4","T8"],["T8","A2"],
+        ["P7","P3"],["P3","Pz"],["Pz","P4"],["P4","P8"],["O1","O2"]]
+  };
+  function normLabel(l){
+    l=String(l).toUpperCase().trim().replace(/^EEG[\s_]*/,"").split(/[-\s]/)[0];
+    return ALIAS[l]||l;
+  }
+  function cleanLabel(l){ return String(l).trim().replace(/^EEG[\s_]*/i,"").replace(/[-_\s](REF|LE|AV|AVG)$/i,""); }
+  function isBipolar(){ return state.ref==="lb"||state.ref==="tr"||state.ref==="adj"; }
+  function chLabel(idx){ return state.meta.channels[idx].label; }
+
+  function rowsList(){
+    var sel=state.selected, out=[], i;
+    state.montageNote="";
+    if(!state.meta) return out;
+    if(!isBipolar()){
+      return sel.map(function(idx){ return {key:""+idx, label:chLabel(idx), a:idx, b:null}; });
+    }
+    function add(a,b){ out.push({key:a+"-"+b, label:cleanLabel(chLabel(a))+"-"+cleanLabel(chLabel(b)), a:a, b:b}); }
+    if(state.ref==="adj"){
+      for(i=0;i+1<sel.length;i++) add(sel[i],sel[i+1]);
+    } else {
+      var lk={}; state.numeric.forEach(function(idx){ var k=normLabel(chLabel(idx)); if(!(k in lk)) lk[k]=idx; });
+      BIPOLAR[state.ref].forEach(function(p){
+        var a=lk[p[0].toUpperCase()], b=lk[p[1].toUpperCase()];
+        if(a!==undefined && b!==undefined && sel.indexOf(a)>=0 && sel.indexOf(b)>=0) add(a,b);
+      });
+      if(out.length<2){
+        state.montageNote="Too few 10-20 electrode pairs found in the channel names (and ticked) — try “Adjacent channels”.";
+        return [];
+      }
+    }
+    return out;
+  }
+
+  function visibleChannels(){
+    var sel=rowsList(), n=sel.length;
+    var rows = state.rows>0 ? state.rows : n;
+    var wrap=$("wrap"), fit=Math.max(1,Math.floor((wrap.clientHeight-34)/MIN_ROW_PX));
+    rows=Math.max(1,Math.min(rows, n, Math.max(fit, 1)));
+    if(state.rows===0 && n>fit) rows=fit;            // "Fit all" never goes below the minimum row height
+    state.chOff=Math.max(0,Math.min(state.chOff,n-rows));
+    return sel.slice(state.chOff, state.chOff+rows);
+  }
+
+  /* ========================= read + draw ========================= */
+  function clampT0(t){ var m=state.meta; return Math.max(0, Math.min(t, (m.durationSec-state.winSec)||0)); }
+  function schedule(){ if(state.busy){ state.pending=true; } else { draw(); } }
+
+  async function readWindow(vis){
+    var m=state.meta, pad=needPad();
+    var a=Math.max(0,state.t0-pad), b=Math.min(m.durationSec,state.t0+state.winSec+pad);
+    var needAll = state.ref==="avg" || state.ref==="ears";
+    var src=[]; vis.forEach(function(r){ if(src.indexOf(r.a)<0) src.push(r.a); if(r.b!=null && src.indexOf(r.b)<0) src.push(r.b); });
+    src.sort(function(x,y){return x-y;});
+    var want = needAll ? state.numeric : src, decoded;
+    // the raw samples only depend on file, time window and channel set — not on filters / gain / montage maths
+    var rawKey=[state.gen,a,b,want.join(",")].join("|");
+    if(state.raw && state.raw.key===rawKey){
+      decoded=state.raw.decoded;
+    } else {
+      if(m.kind==="asc"){
+        decoded = await readAscWindow(a, b, want);
+      } else {
+        var d=m.recordDuration;
+        var firstRec=Math.max(0,Math.floor(a/d));
+        var lastRec=Math.min(m.numRecords-1, Math.ceil(b/d)-1);
+        if(lastRec<firstRec) lastRec=firstRec;
+        var nRec=lastRec-firstRec+1;
+        var b0=m.headerBytes+firstRec*m.recordSizeBytes;
+        var b1=m.headerBytes+(firstRec+nRec)*m.recordSizeBytes;
+        var buf=await state.file.slice(b0,b1).arrayBuffer();
+        decoded = EDF.decodeWindow(buf, m, firstRec, nRec, want);
+      }
+      state.raw={key:rawKey, decoded:decoded};
+    }
+    var byIdx={}; decoded.forEach(function(c){ byIdx[c.index]=c; });
+    var shown=[];
+    vis.forEach(function(r){
+      var A=byIdx[r.a]; if(!A) return;
+      if(r.b==null){ shown.push(A); return; }
+      var B=byIdx[r.b]; if(!B || B.data.length!==A.data.length) return;
+      var d=new Float32Array(A.data.length);
+      for(var k=0;k<d.length;k++) d[k]=A.data[k]-B.data[k];
+      shown.push({index:r.a,label:r.label,unit:A.unit,fs:A.fs,recStartSec:A.recStartSec,data:d});
+    });
+    if(!shown.length) return [];
+    if(!isBipolar()) shown = applyReference(decoded, shown);
+    return shown.map(conditionChannel);
+  }
+
+  // Pick a sensitivity (µV/mm) so a typical trace fills about a third of its row.
+  function pickSens(dec){
+    var p95=[];
+    dec.forEach(function(ch){
+      var s=subsample(ch.data,4000).map(Math.abs).sort(function(a,b){return a-b;});
+      if(s.length) p95.push(s[Math.min(s.length-1,Math.floor(s.length*0.95))]);
+    });
+    var typ=median(p95), rowPx=Math.max(10,($("wrap").clientHeight-34)/Math.max(1,dec.length));
+    if(!(typ>0)) return 10;
+    var need=typ/(0.3*rowPx/PX_MM);
+    return SENS.filter(function(v){return v>=need;})[0] || SENS[SENS.length-1];
+  }
+
+  async function draw(){
+    var total=state.meta ? rowsList().length : 0;
+    if(!state.meta || total===0){ clearCanvas(); state.lastShown=0; $("chrange").textContent=state.montageNote||""; return; }
+    var gen=state.gen, vis=visibleChannels(); state.lastShown=vis.length;
+    var key=[gen,state.t0,state.winSec,vis.map(function(r){return r.key;}).join(","),state.hp,state.lp,state.notch,state.ref,
+             (state.ref==="avg"||state.ref==="ears")?state.numeric.length:0].join("|");
+    // Same data, only the look changed (gain, resize, theme): redraw instantly, no file access, no async gap.
+    if(state.cond && state.cond.key===key && !state.needAuto){
+      render(state.cond.dec); updateReadouts(); return;
+    }
+    state.busy=true; var rd=$("reading"); var slow=setTimeout(function(){rd.classList.add("show");},250);
+    try{
+      var dec = await readWindow(vis);
+      if(gen!==state.gen) return;                    // a different file was opened meanwhile: drop this frame
+      if(state.needAuto){ state.needAuto=false; state.sens=pickSens(dec); showSens(); }
+      state.cond={key:key, dec:dec};
+      render(dec);
+      updateReadouts();
+    }catch(e){
+      console.error(e);
+      if(gen===state.gen) clearCanvas();
+    }finally{
+      clearTimeout(slow); rd.classList.remove("show");
+      state.busy=false;
+      if(state.pending){ state.pending=false; draw(); }
+    }
+  }
+
+  function clearCanvas(){
+    var cv=$("cv"), ctx=cv.getContext("2d");
+    ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,cv.width,cv.height);
+  }
+
+  function cssvar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+
+  function render(dec){
+    var cv=$("cv"), wrap=$("wrap");
+    var dpr=window.devicePixelRatio||1;
+    var W=wrap.clientWidth, H=wrap.clientHeight;
+    var pw=Math.round(W*dpr), ph=Math.round(H*dpr);
+    if(cv.width!==pw||cv.height!==ph){ cv.width=pw; cv.height=ph; }
+    var ctx=cv.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,W,H);
+
+    var gL=78, gB=26, gT=8;
+    var plotW=W-gL-10, plotH=H-gT-gB;
+    var trace=cssvar("--trace")||"#223040", grid=cssvar("--grid")||"#e7edf3",
+        axis=cssvar("--axis")||"#c3ccd6", muted=cssvar("--muted")||"#5a6472",
+        accent=cssvar("--accent")||"#0e7c86";
+
+    var n=dec.length; if(!n){ return; }
+    var rowH=plotH/n, t0=state.t0, win=state.winSec, sens=state.sens;
+    var amp=PX_MM/sens;                        // px per µV  (clinical µV/mm, 1 mm = 3.78 CSS px)
+    var lim=plotH;                             // only guards against absurd coordinates; the clip rect cuts traces at the plot edge
+    var rowFont = rowH<16 ? 10 : 12;
+
+    // alternating row bands make dense montages easy to follow
+    ctx.fillStyle=grid; ctx.globalAlpha=0.45;
+    for(var r=0;r<n;r+=2) ctx.fillRect(gL, gT+r*rowH, plotW, rowH);
+    ctx.globalAlpha=1;
+
+    // time grid: 1 s minor lines, labelled major ticks
+    var ticks=niceTicks(t0, t0+win, 6);
+    if(win<=60){
+      ctx.strokeStyle=grid; ctx.lineWidth=1; ctx.beginPath();
+      for(var T=Math.ceil(t0); T<=t0+win+1e-9; T++){ var xm=Math.round(gL+(T-t0)/win*plotW)+0.5; ctx.moveTo(xm,gT); ctx.lineTo(xm,gT+plotH); }
+      ctx.stroke();
+    }
+    ctx.strokeStyle=axis; ctx.globalAlpha=0.55; ctx.lineWidth=1; ctx.beginPath();
+    ticks.forEach(function(T){ var x=Math.round(gL+(T-t0)/win*plotW)+0.5; ctx.moveTo(x,gT); ctx.lineTo(x,gT+plotH); });
+    ctx.stroke(); ctx.globalAlpha=1;
+
+    // labels + baselines (outside the clip so labels are never cut)
+    ctx.font=rowFont+'px "IBM Plex Mono",monospace'; ctx.textBaseline="middle"; ctx.textAlign="end";
+    for(var i=0;i<n;i++){
+      var cy0=gT+rowH*(i+0.5);
+      ctx.strokeStyle=grid; ctx.lineWidth=1; ctx.beginPath();
+      ctx.moveTo(gL,Math.round(cy0)+0.5); ctx.lineTo(gL+plotW,Math.round(cy0)+0.5); ctx.stroke();
+      ctx.fillStyle=muted; ctx.fillText(dec[i].label.slice(0,12), gL-8, cy0);
+    }
+
+    // traces, clipped to the plot area
+    ctx.save();
+    ctx.beginPath(); ctx.rect(gL, gT, plotW, plotH); ctx.clip();
+    ctx.strokeStyle=trace; ctx.lineWidth=1; ctx.lineJoin="round"; ctx.lineCap="round";
+    for(var i2=0;i2<n;i2++){
+      var ch=dec[i2], a=ch.data, fs=ch.fs, rs=ch.recStartSec, N=a.length;
+      var cy=gT+rowH*(i2+0.5);
+      var yOf=function(v){ var d=v*amp; if(d>lim)d=lim; else if(d<-lim)d=-lim; return cy-d; };
+      var spp=(win*fs)/plotW;                  // samples per pixel
+      ctx.beginPath();
+      if(spp<=1.5){
+        // few samples per pixel: draw the real waveform sample-by-sample
+        var j0=Math.max(0,Math.floor((t0-rs)*fs)-1), j1=Math.min(N-1,Math.ceil((t0+win-rs)*fs)+1);
+        for(var j=j0;j<=j1;j++){
+          var x=gL+((rs+j/fs-t0)/win)*plotW, y=yOf(a[j]);
+          if(j===j0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        }
+      } else {
+        // many samples per pixel: per-column first/min/max/last keeps spikes and stays continuous
+        var cols=Math.max(1,Math.floor(plotW));
+        var mn=new Float32Array(cols), mx=new Float32Array(cols), fi=new Float32Array(cols), la=new Float32Array(cols), seen=new Uint8Array(cols);
+        for(var k=0;k<N;k++){
+          var xx=((rs+k/fs-t0)/win)*plotW;
+          if(xx<0||xx>=plotW) continue;
+          var c=xx|0, v=a[k];
+          if(!seen[c]){ mn[c]=mx[c]=fi[c]=la[c]=v; seen[c]=1; }
+          else { if(v<mn[c])mn[c]=v; if(v>mx[c])mx[c]=v; la[c]=v; }
+        }
+        var started=false;
+        for(var c2=0;c2<cols;c2++){
+          if(!seen[c2]) continue;
+          var xc=gL+c2+0.5;
+          var firstLow = Math.abs(fi[c2]-mn[c2]) <= Math.abs(fi[c2]-mx[c2]);
+          var p1=firstLow?mn[c2]:mx[c2], p2=firstLow?mx[c2]:mn[c2];
+          if(!started){ ctx.moveTo(xc,yOf(fi[c2])); started=true; } else ctx.lineTo(xc,yOf(fi[c2]));
+          ctx.lineTo(xc,yOf(p1)); ctx.lineTo(xc,yOf(p2)); ctx.lineTo(xc,yOf(la[c2]));
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // axes
+    ctx.strokeStyle=axis; ctx.lineWidth=1; ctx.beginPath();
+    ctx.moveTo(gL+0.5,gT); ctx.lineTo(gL+0.5,gT+plotH); ctx.moveTo(gL,gT+plotH+0.5); ctx.lineTo(gL+plotW,gT+plotH+0.5); ctx.stroke();
+    ctx.fillStyle=muted; ctx.font='11px "IBM Plex Mono",monospace'; ctx.textAlign="center"; ctx.textBaseline="top";
+    ticks.forEach(function(T){ var x=gL+(T-t0)/win*plotW, lbl=hms(T); if(x+ctx.measureText(lbl).width/2>W-2) return; ctx.fillText(lbl, x, gT+plotH+6); });
+
+    // amplitude scale bar: 10 mm tall, labelled in µV
+    var barLen=Math.min(10*PX_MM, plotH-8), barUv=barLen/PX_MM*sens, barX=gL+plotW-8, barY=gT+4;
+    var plotBg=cssvar("--plot-bg")||"#fff";
+    ctx.fillStyle=plotBg; ctx.globalAlpha=0.85; ctx.fillRect(barX-66,barY-2,72,barLen+4); ctx.globalAlpha=1;
+    ctx.strokeStyle=accent; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(barX,barY); ctx.lineTo(barX,barY+barLen);
+    ctx.moveTo(barX-3,barY); ctx.lineTo(barX+3,barY); ctx.moveTo(barX-3,barY+barLen); ctx.lineTo(barX+3,barY+barLen); ctx.stroke();
+    ctx.fillStyle=accent; ctx.textAlign="end"; ctx.textBaseline="middle";
+    ctx.fillText(fmtUv(Math.round(barUv*100)/100), barX-7, barY+barLen/2);
+  }
+
+  // ---------------------------- readouts ----------------------------
+  function updateReadouts(){
+    var m=state.meta;
+    $("timelabel").innerHTML="<b>"+hms(state.t0)+" – "+hms(state.t0+state.winSec)+"</b> <span>/ "+hms(m.durationSec)+"</span>";
+    var n=rowsList().length, a=state.chOff+1, b=state.chOff+state.lastShown, unit=isBipolar()?" derivations":" channels";
+    $("chrange").textContent = n>state.lastShown ? ("Rows "+a+"–"+b+" of "+n+"  ·  scroll to move") : (n+unit);
+    updateSlider();
+  }
+  function updateSlider(){
+    var m=state.meta; var max=Math.max(0,(m.durationSec-state.winSec));
+    var sl=$("slider"); sl.disabled = max<=0;
+    sl.value = max>0 ? Math.round(state.t0/max*1000) : 0;
+  }
+
+  // ---------------------------- controls ----------------------------
+  function enableControls(on){
+    ["prev","next","amp-up","amp-down","sens","gobtn","ch-all","ch-none","autoscale","f-hp","f-lp","f-notch","f-ref","f-rows"]
+      .forEach(function(id){ $(id).disabled=!on; });
+    $("slider").disabled=!on;
+  }
+  function moveChannels(dir){
+    var step=Math.max(1, Math.floor((state.lastShown||8)*0.75));
+    state.chOff=Math.max(0, state.chOff+dir*step); schedule();
+  }
+  function wire(){
+    $("file").addEventListener("change", function(e){ if(e.target.files[0]) openAny(e.target.files[0]); });
+    $("ch-all").addEventListener("click", function(){ setAll(true); });
+    $("ch-none").addEventListener("click", function(){ setAll(false); });
+    $("prev").addEventListener("click", function(){ page(-1); });
+    $("next").addEventListener("click", function(){ page(1); });
+    $("amp-up").addEventListener("click", function(){ stepSens(-1); });
+    $("amp-down").addEventListener("click", function(){ stepSens(1); });
+    $("sens").addEventListener("change", function(e){
+      var v=parseFloat(e.target.value);
+      if(isFinite(v) && v>0){ state.sens=v; schedule(); }
+      showSens();
+    });
+    $("sens").addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.target.blur(); } e.stopPropagation(); });
+    $("autoscale").addEventListener("click", function(){ state.needAuto=true; schedule(); });
+    $("f-hp").addEventListener("change", function(e){ state.hp=parseFloat(e.target.value); schedule(); });
+    $("f-lp").addEventListener("change", function(e){ state.lp=parseFloat(e.target.value); schedule(); });
+    $("f-notch").addEventListener("change", function(e){ state.notch=parseFloat(e.target.value); schedule(); });
+    $("f-ref").addEventListener("change", function(e){ state.ref=e.target.value; state.chOff=0; schedule(); });
+    $("f-rows").addEventListener("change", function(e){ state.rows=parseInt(e.target.value,10); state.chOff=0; schedule(); });
+    $("slider").addEventListener("input", function(e){
+      var m=state.meta; if(!m) return; var max=Math.max(0,m.durationSec-state.winSec);
+      state.t0 = clampT0(e.target.value/1000*max); schedule();
+    });
+    $("gobtn").addEventListener("click", jump);
+    $("timejump").addEventListener("keydown", function(e){ if(e.key==="Enter") jump(); });
+    $("theme").addEventListener("click", toggleTheme);
+    $("cv").addEventListener("wheel", function(e){
+      if(!state.meta || rowsList().length<=state.lastShown) return;
+      e.preventDefault(); moveChannels(e.deltaY>0?1:-1);
+    }, {passive:false});
+    window.addEventListener("keydown", function(e){
+      if(!state.meta) return;
+      var tag=(e.target&&e.target.tagName)||""; if(/INPUT|SELECT|TEXTAREA/.test(tag) && e.target.type!=="range") return;
+      if(e.key==="ArrowRight"){ page(1); e.preventDefault(); }
+      else if(e.key==="ArrowLeft"){ page(-1); e.preventDefault(); }
+      else if(e.key==="ArrowUp"){ stepSens(-1); e.preventDefault(); }
+      else if(e.key==="ArrowDown"){ stepSens(1); e.preventDefault(); }
+      else if(e.key==="PageDown"){ moveChannels(1); e.preventDefault(); }
+      else if(e.key==="PageUp"){ moveChannels(-1); e.preventDefault(); }
+    });
+    var wrap=$("wrap");
+    wrap.addEventListener("dragover", function(e){ e.preventDefault(); document.body.classList.add("dragging"); });
+    wrap.addEventListener("dragleave", function(){ document.body.classList.remove("dragging"); });
+    wrap.addEventListener("drop", function(e){
+      e.preventDefault(); document.body.classList.remove("dragging");
+      if(e.dataTransfer.files[0]) openAny(e.dataTransfer.files[0]);
+    });
+    var ro=new ResizeObserver(function(){ if(state.meta) schedule(); });
+    ro.observe($("wrap"));
+    enableControls(false);
+  }
+  function page(dir){ state.t0=clampT0(state.t0+dir*state.winSec*0.9); schedule(); }
+  function showSens(){ var el=$("sens"); if(document.activeElement!==el) el.value=String(Math.round(state.sens*1000)/1000); }
+  function stepSens(dir){
+    var i=SENS.reduce(function(best,v,idx){ return Math.abs(Math.log(v/state.sens))<Math.abs(Math.log(SENS[best]/state.sens))?idx:best; },0);
+    // from a custom value (e.g. 7.5) the first step lands on the next standard stop in that direction
+    var cur=SENS[i];
+    if(dir>0 && cur<=state.sens*1.0001) i=Math.min(SENS.length-1,i+1);
+    else if(dir<0 && cur>=state.sens*0.9999) i=Math.max(0,i-1);
+    state.sens=SENS[i]; showSens(); schedule();
+  }
+  function jump(){
+    var v=parseTime($("timejump").value); if(v==null) return;
+    state.t0=clampT0(v); schedule();
+  }
+  function toggleTheme(){
+    var cur=document.documentElement.getAttribute("data-theme");
+    var dark = cur ? cur==="dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.setAttribute("data-theme", dark?"light":"dark");
+    if(state.meta) schedule();
+  }
+
+  // ---------------------------- helpers -----------------------------
+  function hms(sec){
+    sec=Math.max(0,sec); var h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60), s=Math.floor(sec%60);
+    var mm=(m<10?"0":"")+m, ss=(s<10?"0":"")+s;
+    return h>0 ? h+":"+mm+":"+ss : mm+":"+ss;
+  }
+  function parseTime(str){
+    str=(str||"").trim(); if(!str) return null;
+    if(str.indexOf(":")>=0){ var p=str.split(":").map(Number); if(p.some(isNaN)) return null;
+      var v=0; p.forEach(function(x){ v=v*60+x; }); return v; }
+    var n=parseFloat(str); return isNaN(n)?null:n;
+  }
+  var PX_MM = 96/25.4;   // CSS pixels per millimetre
+  // standard clinical sensitivities (µV/mm); any other value can be typed
+  var SENS=[0.5,1,2,3,5,7,10,15,20,30,50,70,100,150,200,300,500,700,1000,2000,5000,10000,50000];
+  function fmtUv(v){ return v>=1000?(Math.round(v)/1000)+" mV":v+" µV"; }
+  function niceTicks(a,b,target){
+    var span=b-a, raw=span/target, e=Math.pow(10,Math.floor(Math.log10(raw))), m=raw/e;
+    var step=(m<=1?1:m<=2?2:m<=5?5:10)*e; var t=Math.ceil(a/step)*step, out=[];
+    for(var x=t;x<=b+1e-9;x+=step) out.push(x); return out;
+  }
+  function escapeHtml(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+
+
+  /* ============================== ASC support ==============================
+     Plain-text recordings: one row per time sample, one column per channel
+     (optionally with a leading time / sample-index column), or the transposed
+     layout with one row per channel. Large column-layout files are indexed once
+     (byte offset of every 256th row) and then read lazily, window by window,
+     exactly like the EDF path — a multi-hour file never sits in memory. */
+  var ASC_K = 256;
+  var TEXT_EXT = /\.(asc|txt|csv|tsv|dat)$/i;
+  function openAny(file){ return TEXT_EXT.test(file.name) ? openAsc(file) : openFile(file); }
+
+  function isNum(t){ t=(t||"").trim(); return t!=="" && isFinite(Number(t)); }
+  function detectDelim(line){ return line.indexOf("\t")>=0 ? "\t" : line.indexOf(",")>=0 ? "," : line.indexOf(";")>=0 ? ";" : null; }
+  function splitLine(line, delim){ line=line.replace(/\r$/,""); return delim ? line.split(delim) : line.trim().split(/\s+/); }
+  function isDataTokens(t){
+    if(t.length===1) return isNum(t[0]);
+    var n=0; t.forEach(function(x){ if(isNum(x)) n++; });
+    return n>=2 && n>=Math.ceil(0.8*t.length);
+  }
+  function byteLen(str){ return new TextEncoder().encode(str).length; }
+
+  function setBusy(msg){ var rd=$("reading"); if(msg){ rd.textContent=msg; rd.classList.add("show"); } else { rd.textContent="reading…"; rd.classList.remove("show"); } }
+
+  function askAsc(info){
+    return new Promise(function(resolve){
+      var dlg=$("ascdlg");
+      $("asc-info").textContent=info.name;
+      $("asc-fs").value=String(info.fs);
+      $("asc-unit").value="1";
+      $("asc-layout").value=info.layout;
+      $("asc-time").value=info.timeCol?"1":"0";
+      function preview(){
+        var lay=$("asc-layout").value, tc=$("asc-time").value==="1";
+        var nch = lay==="cols" ? info.ncols-(tc?1:0)-(info.lead&&!tc?0:0) : info.totalRows;
+        var fs=parseFloat($("asc-fs").value)||0, len = lay==="cols" ? info.totalRows : info.ncols-info.lead;
+        $("asc-prev").textContent = nch+" channels × "+len.toLocaleString()+" samples"+(fs>0?"  ≈  "+hms(len/fs):"")+
+          ((info.labels || (lay==="rows" && info.lead))?"  ·  channel names found":"  ·  no channel names found (Ch1, Ch2 …)");
+      }
+      ["asc-fs","asc-layout","asc-time"].forEach(function(id){ $(id).oninput=preview; $(id).onchange=preview; });
+      preview();
+      dlg.hidden=false; $("asc-fs").focus();
+      function close(v){ dlg.hidden=true; $("asc-ok").onclick=null; $("asc-cancel").onclick=null; resolve(v); }
+      $("asc-ok").onclick=function(){
+        var fs=parseFloat($("asc-fs").value);
+        if(!(fs>0)){ $("asc-fs").focus(); return; }
+        close({fs:fs, mult:parseFloat($("asc-unit").value), layout:$("asc-layout").value, timeCol:$("asc-time").value==="1"});
+      };
+      $("asc-cancel").onclick=function(){ close(null); };
+    });
+  }
+
+  async function openAsc(file){
+    try{
+      $("loaderr").textContent="";
+      var head = await file.slice(0, 262144).text();
+      var lines = head.split("\n"), off=0, fi=-1, tokens=null, delim=null, i;
+      for(i=0;i<lines.length-1;i++){          // last element may be a cut-off line
+        var ln=lines[i].replace(/\r$/,"");
+        if(ln.trim()===""){ off+=byteLen(lines[i])+1; continue; }
+        var d=detectDelim(ln), t=splitLine(ln,d);
+        if(isDataTokens(t)){ fi=i; tokens=t; delim=d; break; }
+        off+=byteLen(lines[i])+1;
+      }
+      if(fi<0) throw new Error("No numeric data rows found — is this a text EEG file?");
+      var dataStart=off, ncols=tokens.length, lead=isNum(tokens[0])?0:1;
+      var hdrText=lines.slice(0,fi).join("\n");
+
+      // channel names: last header line that has one non-numeric token per column
+      var labels=null, hdrTokens=null;
+      for(i=fi-1;i>=0;i--){
+        var ht=splitLine(lines[i],detectDelim(lines[i])||delim).map(function(x){return x.trim();}).filter(function(x,k,arr){return !(x===""&&k===arr.length-1);});
+        var nn=ht.filter(isNum).length;
+        if(ht.length>=2 && nn<=ht.length*0.2){ hdrTokens=ht; break; }
+      }
+      // time-column guess: first column rising with a constant step
+      var step=null, timeCol=!!lead;
+      if(!lead && ncols>1){
+        var vals=[]; for(i=fi;i<Math.min(lines.length-1,fi+25);i++){ var tt=splitLine(lines[i],delim); vals.push(parseFloat(tt[0])); }
+        if(vals.length>=5){
+          var st=vals[1]-vals[0], ok=st>0;
+          for(i=2;i<vals.length&&ok;i++) if(Math.abs((vals[i]-vals[i-1])-st)>Math.abs(st)*1e-3+1e-9) ok=false;
+          if(ok){ timeCol=true; step=st; }
+        }
+      }
+      // sampling-rate guess: header text first, then time-column step
+      var fs=250, mm=hdrText.match(/(?:sampl\w*(?:\s*(?:rate|freq\w*))?|srate|fs|rate|frequency)\s*(?:\(hz\))?\s*[:=\s]\s*([\d.]+)/i) || hdrText.match(/([\d.]+)\s*hz/i);
+      if(mm && parseFloat(mm[1])>0) fs=parseFloat(mm[1]);
+      else if(step){
+        var tl=hdrTokens?hdrTokens[0]:"";
+        if(/ms/i.test(tl)) fs=1000/step; else if(step<1) fs=1/step;
+      }
+
+      // index the whole file (row count + a byte offset every ASC_K rows)
+      var CH=32*1024*1024, p=dataStart, rows=0, offsets=[dataStart], lastNl=dataStart, pos, j;
+      while(p<file.size){
+        var buf=new Uint8Array(await file.slice(p,Math.min(file.size,p+CH)).arrayBuffer());
+        pos=0;
+        while((j=buf.indexOf(10,pos))!==-1){
+          rows++; lastNl=p+j+1;
+          if(rows%ASC_K===0) offsets.push(lastNl);
+          pos=j+1;
+        }
+        p+=buf.length;
+        setBusy("Indexing "+Math.round(p/file.size*100)+"%");
+      }
+      setBusy(null);
+      if(file.size-lastNl>1) rows++;                 // final row without trailing newline
+      if(rows<2) throw new Error("Too few data rows.");
+
+      var layout = (rows<=300 && ncols>=500 && ncols>rows*4) ? "rows" : "cols";
+      var info={name:file.name+"  ("+(file.size/1048576).toFixed(1)+" MB)", fs:Math.round(fs*1000)/1000, layout:layout,
+                timeCol:timeCol, ncols:ncols, totalRows:rows, lead:lead, labels:!!hdrTokens};
+      var opt=await askAsc(info);
+      if(!opt){ if(!state.meta) $("drop").style.display=""; return; }
+
+      var meta={kind:"asc", isBDF:false, reserved:"", startdate:"", starttime:"", channels:[], recordDuration:1/opt.fs};
+      var asc={file:file, delim:delim, fs:opt.fs, mult:opt.mult, layout:opt.layout, offsets:offsets, totalRows:rows, c0:0, mem:null};
+      var nch, lab, k;
+      if(opt.layout==="cols"){
+        asc.c0 = (opt.timeCol||lead) ? 1 : 0;
+        nch = ncols-asc.c0;
+        if(hdrTokens){ lab = hdrTokens.length===ncols ? hdrTokens.slice(asc.c0) : (hdrTokens.length===nch ? hdrTokens : null); }
+        meta.durationSec = rows/opt.fs;
+      } else {
+        setBusy("Reading");
+        var all=(await file.text()).split("\n"), mem=[], names=[];
+        all.forEach(function(l){
+          l=l.replace(/\r$/,""); if(!l.trim()) return;
+          var t=splitLine(l,detectDelim(l)); if(!isDataTokens(t)) return;
+          var first=isNum(t[0]); if(!first) { names.push(t[0].trim()); t=t.slice(1); } else names.push(null);
+          var arr=new Float32Array(t.length); for(var q=0;q<t.length;q++){ var v=parseFloat(t[q]); arr[q]= v===v ? v*opt.mult : 0; }
+          mem.push(arr);
+        });
+        setBusy(null);
+        if(!mem.length) throw new Error("No channel rows found.");
+        asc.mem=mem; nch=mem.length;
+        lab = names.every(function(n){return n;}) ? names : null;
+        var maxLen=Math.max.apply(null, mem.map(function(a){return a.length;}));
+        meta.durationSec = maxLen/opt.fs; asc.totalRows=maxLen;
+      }
+      for(k=0;k<nch;k++){
+        meta.channels.push({index:k, label:(lab&&lab[k])?lab[k]:("Ch"+(k+1)), unit:"uV", isAnnotation:false,
+                            samplesPerRecord:1, fs:opt.fs});
+      }
+      meta.ns=nch; meta.numRecords=asc.totalRows;
+      state.asc=asc;
+      await finishOpen(file, meta);
+    }catch(e){
+      setBusy(null); console.error(e);
+      $("loaderr").textContent = "Could not open this file: " + e.message;
+      $("drop").style.display="";
+    }
+  }
+
+  // Read seconds [a,b) for the given channel indices, same shape as EDF.decodeWindow().
+  async function readAscWindow(a, b, indices){
+    var A=state.asc, fs=A.fs, rowA=Math.max(0,Math.floor(a*fs)), rowB=Math.min(A.totalRows, Math.ceil(b*fs));
+    if(rowB<=rowA) rowB=Math.min(A.totalRows, rowA+1);
+    var n=rowB-rowA, out=[], q, r;
+    function meta(idx){ return state.meta.channels[idx]; }
+    if(A.mem){
+      return indices.map(function(idx){
+        var src=A.mem[idx], d=new Float32Array(n);
+        for(r=0;r<n;r++){ var v=src[rowA+r]; d[r]= v===undefined ? 0 : v; }
+        return {index:idx,label:meta(idx).label,unit:"uV",fs:fs,recStartSec:rowA/fs,data:d};
+      });
+    }
+    var m0=Math.floor(rowA/ASC_K), m1=Math.ceil(rowB/ASC_K);
+    var byteA=A.offsets[m0], byteB=m1<A.offsets.length ? A.offsets[m1] : A.file.size;
+    var text=await A.file.slice(byteA, byteB).text();
+    var lines=text.split("\n"), skip=rowA-m0*ASC_K, mult=A.mult, c0=A.c0;
+    var data=indices.map(function(){ return new Float32Array(n); });
+    var prev=indices.map(function(){ return 0; });
+    var re=A.delim ? null : /\s+/;
+    for(r=0;r<n;r++){
+      var line=lines[skip+r];
+      if(!line || !line.trim()){ for(q=0;q<indices.length;q++) data[q][r]=prev[q]; continue; }
+      var tok = A.delim ? line.split(A.delim) : line.trim().split(re);
+      for(q=0;q<indices.length;q++){
+        var v=parseFloat(tok[c0+indices[q]]);
+        if(v!==v) v=prev[q]; else v*=mult;
+        data[q][r]=v; prev[q]=v;
+      }
+    }
+    return indices.map(function(idx,k){
+      return {index:idx,label:meta(idx).label,unit:"uV",fs:fs,recStartSec:rowA/fs,data:data[k]};
+    });
+  }
+
+  wire();
+})();
+</script>
+</body>
+</html>
